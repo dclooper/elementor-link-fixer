@@ -1,0 +1,65 @@
+# Changelog
+
+## 2.6
+- Preserves `_elementor_page_settings` (background color, page-level settings) before and after `Document->save()` to prevent side effects
+- Removed Hide Titles feature — no longer needed as page settings are now fully preserved
+
+## 2.5
+- Added Hide All Page Titles utility (later removed in 2.6)
+- Fixed hide titles to only update `hide_title` meta key without triggering document save
+
+## 2.4
+- Added Hide All Page Titles feature
+
+## 2.3
+- Added sync logic: detects buttons where `url` is already correct but `link` key is missing, and writes both
+- This fixed the root cause of buttons not updating on the front end after previous runs
+
+## 2.2
+- Switched save mechanism to Elementor's `Document->save()` API for proper cache flushing
+- Fallback to direct DB write if Elementor API unavailable
+
+## 2.1
+- Replacement URL is now a configurable input field (no longer hardcoded)
+- Added widget type checkboxes — select which widget types to target
+- Added scope selector — all pages or a specific post/page ID
+- Fixed results not displaying after running the fixer
+- All three inspector tools restored on one page
+
+## 2.0
+- Buttons now write to both `url` and `link` keys — fixes Elementor rendering `href="#"` on front end despite correct DB value
+
+## 1.9
+- Discovered Elementor button widgets require both `url` and `link` keys to be set (manual save writes both; automated saves only wrote `url`)
+
+## 1.8
+- Added revision inspector tool
+- Fixer now includes WordPress revisions and autosaves in scope
+
+## 1.7
+- Added all Elementor meta keys inspector
+
+## 1.6
+- Added raw JSON inspector for a specific post ID
+- Improved JSON decode — handles both slashed and unslashed storage formats
+
+## 1.5
+- Added debug inspector showing all widget types and raw link field values per page
+
+## 1.4
+- Fixed button link key from `link` to `url` for button widgets
+- Added image widget support
+
+## 1.3
+- Added debug inspector tool
+
+## 1.2
+- Switched from `wpdb->update()` to direct SQL `UPDATE` to prevent WordPress double-escaping JSON
+- Used `JSON_UNESCAPED_SLASHES` on encode to keep JSON clean
+
+## 1.1
+- Added image, image box, call-to-action, and icon box widget support
+- PHP 8.3 compatibility improvements
+
+## 1.0
+- Initial release: bulk replace `#` links in Elementor button widgets
