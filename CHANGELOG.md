@@ -1,5 +1,22 @@
 # Changelog
+## 3.1
+- Added Image Carousel widget support (patches the shared link field and sets link_to to 'custom')
+- Added Replace Existing Links option — overwrite any real URL, not just # and empty links
+- Inspector renamed to Dump Widget JSON — now shows image carousel, icon list, and other widget types
 
+## 3.0
+- Inspector updated to dump all relevant widget types (not just buttons)
+
+## 2.9
+- Added Replace Existing Links checkbox — when checked, replaces all links regardless of current value
+- Icon List items also respect the Replace Existing Links setting
+
+## 2.8
+- Fixed needs_sync to only fire when primary URL already matches the target URL — prevents overwriting real different URLs
+
+## 2.7
+- Fixed 500 error by reverting to direct DB write + files_manager cache clear
+- Added Icon List widget support (patches per-item links inside icon_list array)
 ## 2.6
 - Preserves `_elementor_page_settings` (background color, page-level settings) before and after `Document->save()` to prevent side effects
 - Removed Hide Titles feature — no longer needed as page settings are now fully preserved
