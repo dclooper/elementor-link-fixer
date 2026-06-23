@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Elementor Link Fixer
  * Description: Bulk replace empty or # links in Elementor widgets across all pages or specific posts.
- * Version: 2.6
+ * Version: 3.1
  * Author: Looper Global / Gil Cagalawan
  * Author URI: https://looper.global
  * Requires PHP: 8.0
@@ -47,7 +47,8 @@ function elf_render_page(): void {
             $widget_types = (array) ( $_POST['elf_widgets'] ?? [] );
             $scope        = $_POST['elf_scope'] ?? 'all';
             $scope_id     = $scope === 'specific' ? (int) ( $_POST['elf_scope_id'] ?? 0 ) : 0;
-            $results      = elf_run( $target_url, $dry_run, $widget_types, $scope, $scope_id );
+            $replace_all  = isset( $_POST['elf_replace_all'] );
+            $results      = elf_run( $target_url, $dry_run, $widget_types, $scope, $scope_id, $replace_all );
         }
 
     }
@@ -67,7 +68,7 @@ function elf_render_page(): void {
             <?php wp_nonce_field( 'elf_action' ); ?>
             <input type="number" name="elf_post_id" placeholder="Post / Page ID" style="width:160px;" value="<?php echo esc_attr( $post_id_val ); ?>">
             &nbsp;
-            <?php submit_button( 'Dump Button JSON', 'secondary', 'elf_raw', false ); ?>
+            <?php submit_button( 'Dump Widget JSON', 'secondary', 'elf_raw', false ); ?>
             &nbsp;
             <?php submit_button( 'All Elementor Meta Keys', 'secondary', 'elf_meta', false ); ?>
             &nbsp;
@@ -75,7 +76,7 @@ function elf_render_page(): void {
         </form>
 
         <?php if ( $raw_dump !== null ) : ?>
-            <h3>Button widgets on post ID <?php echo (int) $post_id_val; ?></h3>
+            <h3>Widget JSON dump for post ID <?php echo (int) $post_id_val; ?></h3>
             <?php if ( ! empty( $raw_dump['decode_error'] ) ) : ?>
                 <p style="color:red;"><?php echo esc_html( $raw_dump['decode_error'] ); ?></p>
             <?php elseif ( empty( $raw_dump['buttons'] ) ) : ?>
@@ -157,6 +158,8 @@ function elf_render_page(): void {
                             'icon-box'       => 'Icon Box',
                             'image-box'      => 'Image Box',
                             'call-to-action' => 'Call to Action',
+                            'icon-list'        => 'Icon List',
+                            'image-carousel'   => 'Image Carousel',
                         ];
                         $selected_widgets = (array) ( $_POST['elf_widgets'] ?? array_keys( $widget_options ) );
                         foreach ( $widget_options as $key => $label ) : ?>
@@ -183,6 +186,16 @@ function elf_render_page(): void {
                         </label>
                         <input type="number" name="elf_scope_id" value="<?php echo isset( $_POST['elf_scope_id'] ) ? (int) $_POST['elf_scope_id'] : ''; ?>" style="width:100px;margin-left:8px;" placeholder="Post ID">
                         <p class="description">Run on all Elementor content, or target a single page/post by ID.</p>
+                    </td>
+                </tr>
+                <tr>
+                    <th>Replace Existing Links</th>
+                    <td>
+                        <label>
+                            <input type="checkbox" name="elf_replace_all" value="1" <?php checked( isset( $_POST['elf_replace_all'] ) ); ?>>
+                            Replace all links — including widgets that already have a real URL
+                        </label>
+                        <p class="description">By default only <code>#</code> and empty links are replaced. Enable this to overwrite any existing link regardless of its current value.</p>
                     </td>
                 </tr>
                 <tr>
@@ -291,7 +304,10 @@ function elf_raw_walk( array $elements, array &$buttons, array &$all_types ): vo
         if ( ( $element['elType'] ?? '' ) !== 'widget' ) continue;
         $type = (string) ( $element['widgetType'] ?? 'unknown' );
         $all_types[] = $type;
-        if ( $type === 'button' ) $buttons[] = $element['settings'] ?? [];
+        $dump_types = [ 'button', 'image', 'icon-box', 'image-box', 'call-to-action', 'icon-list', 'image-carousel' ];
+        if ( in_array( $type, $dump_types, true ) ) {
+            $buttons[] = array_merge( [ '_widget_type' => $type ], $element['settings'] ?? [] );
+        }
     }
 }
 
@@ -343,7 +359,7 @@ function elf_collect_button_urls( array $elements, array &$urls ): void {
 }
 // ─── Fixer ────────────────────────────────────────────────────────────────────
 
-function elf_run( string $target_url, bool $dry_run, array $widget_types, string $scope, int $scope_id ): array {
+function elf_run( string $target_url, bool $dry_run, array $widget_types, string $scope, int $scope_id, bool $replace_all = false ): array {
     global $wpdb;
 
     if ( empty( $target_url ) ) {
@@ -382,35 +398,31 @@ function elf_run( string $target_url, bool $dry_run, array $widget_types, string
         }
 
         $changed = false;
-        elf_walk_widgets( $data, $target_url, $widget_types, $matches, $post_id, $post->post_title ?: "ID {$post_id}", $changed );
+        elf_walk_widgets( $data, $target_url, $widget_types, $matches, $post_id, $post->post_title ?: "ID {$post_id}", $changed, $replace_all );
 
         if ( $changed && ! $dry_run ) {
+            $encoded = json_encode( $data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
+            if ( $encoded === false ) { $errors[] = "Post {$post_id}: JSON encode failed."; continue; }
+
+            // Write directly to DB — safe, clean, no side effects on page settings
+            $updated = $wpdb->query( $wpdb->prepare(
+                "UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE post_id = %d AND meta_key = '_elementor_data'",
+                $encoded, $post_id
+            ) );
+            if ( $updated === false ) { $errors[] = "Post {$post_id}: DB update failed — " . $wpdb->last_error; continue; }
+
+            // Clear Elementor's CSS and asset caches for this post
+            $wpdb->query( $wpdb->prepare(
+                "DELETE FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key IN ('_elementor_css','_elementor_page_assets','_elementor_controls_usage')",
+                $post_id
+            ) );
+
+            // Flush Elementor file cache if available
             if ( class_exists( '\Elementor\Plugin' ) ) {
-                $document = \Elementor\Plugin::$instance->documents->get( $post_id );
-                if ( $document ) {
-                    // Snapshot all existing page settings before saving so the
-                    // document save does not overwrite background color or any
-                    // other page-level settings.
-                    $existing_settings = get_post_meta( $post_id, '_elementor_page_settings', true );
-
-                    $document->save( [ 'elements' => $data ] );
-
-                    // Restore page settings exactly as they were
-                    if ( is_array( $existing_settings ) ) {
-                        update_post_meta( $post_id, '_elementor_page_settings', $existing_settings );
-                    }
-                } else {
-                    // Fallback: write directly to DB if document not found
-                    $encoded = json_encode( $data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
-                    if ( $encoded === false ) { $errors[] = "Post {$post_id}: JSON encode failed."; continue; }
-                    $wpdb->query( $wpdb->prepare(
-                        "UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE post_id = %d AND meta_key = '_elementor_data'",
-                        $encoded, $post_id
-                    ) );
-                    $wpdb->query( $wpdb->prepare(
-                        "DELETE FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key IN ('_elementor_css','_elementor_page_assets','_elementor_controls_usage')",
-                        $post_id
-                    ) );
+                try {
+                    \Elementor\Plugin::$instance->files_manager->clear_cache();
+                } catch ( \Throwable $e ) {
+                    // Non-fatal — cache will regenerate on next page load
                 }
             }
         }
@@ -421,11 +433,11 @@ function elf_run( string $target_url, bool $dry_run, array $widget_types, string
 
 function elf_walk_widgets(
     array &$elements, string $target_url, array $widget_types,
-    array &$matches, int $post_id, string $post_title, bool &$changed
+    array &$matches, int $post_id, string $post_title, bool &$changed, bool $replace_all = false
 ): void {
     foreach ( $elements as &$element ) {
         if ( ! empty( $element['elements'] ) && is_array( $element['elements'] ) )
-            elf_walk_widgets( $element['elements'], $target_url, $widget_types, $matches, $post_id, $post_title, $changed );
+            elf_walk_widgets( $element['elements'], $target_url, $widget_types, $matches, $post_id, $post_title, $changed, $replace_all );
 
         if ( ( $element['elType'] ?? '' ) !== 'widget' ) continue;
 
@@ -440,10 +452,47 @@ function elf_walk_widgets(
             'image'          => [ 'fields' => [ 'link' ],         'label' => (string) ( $settings['image']['alt'] ?? '' ) ],
             'icon-box'       => [ 'fields' => [ 'url', 'link' ],  'label' => (string) ( $settings['title_text'] ?? '' ) ],
             'image-box'      => [ 'fields' => [ 'link' ],         'label' => (string) ( $settings['title_text'] ?? '' ) ],
-            'call-to-action' => [ 'fields' => [ 'link' ],         'label' => (string) ( $settings['button'] ?? '' ) ],
+            'call-to-action'   => [ 'fields' => [ 'link' ], 'label' => (string) ( $settings['button'] ?? '' ) ],
+            'image-carousel'   => [ 'fields' => [ 'link' ], 'label' => 'Image Carousel' ],
         ];
 
+        // Icon List widget — links are per-item inside settings['icon_list'], not a top-level field
+        // Handle separately below
+        if ( $widget_type === 'icon-list' && in_array( 'icon-list', $widget_types, true ) ) {
+            if ( ! empty( $settings['icon_list'] ) && is_array( $settings['icon_list'] ) ) {
+                foreach ( $element['settings']['icon_list'] as &$item ) {
+                    $item_url = is_array( $item['link'] ?? null )
+                        ? (string) ( $item['link']['url'] ?? '' )
+                        : ( is_string( $item['link'] ?? null ) ? $item['link'] : '' );
+
+                    if ( $replace_all || $item_url === '#' || trim( $item_url ) === '#' || $item_url === '' ) {
+                        $matches[] = [
+                            'post_id'     => $post_id,
+                            'post_title'  => $post_title,
+                            'widget_type' => 'Icon List',
+                            'label'       => (string) ( $item['text'] ?? '(no text)' ),
+                        ];
+                        $item['link'] = [
+                            'url'               => $target_url,
+                            'is_external'       => '',
+                            'nofollow'          => '',
+                            'custom_attributes' => '',
+                        ];
+                        $changed = true;
+                    }
+                }
+                unset( $item );
+            }
+            continue;
+        }
+
         if ( ! isset( $map[ $widget_type ] ) ) continue;
+
+        // Image carousel: only patch if link_to is set to 'custom'
+        if ( $widget_type === 'image-carousel' && ( $settings['link_to'] ?? '' ) !== 'custom' ) {
+            // Set link_to to custom so our link is actually used
+            $element['settings']['link_to'] = 'custom';
+        }
 
         $fields        = $map[ $widget_type ]['fields'];
         $primary_field = $fields[0];
@@ -464,13 +513,14 @@ function elf_walk_widgets(
             'custom_attributes' => '',
         ];
 
-        // Condition 1: primary field is empty or # — full replacement needed
-        $needs_replace = ( $url === '#' || trim( $url ) === '#' || $url === '' );
+        // Condition 1: primary field is empty, # — or replace_all is enabled
+        $needs_replace = ( $url === '#' || trim( $url ) === '#' || $url === '' || $replace_all );
 
-        // Condition 2: primary field already has the right URL but secondary fields are missing
-        // e.g. 'url' is set correctly but 'link' is absent — Elementor renders from 'link'
+        // Condition 2: primary field already has the target URL but secondary fields are missing or mismatched
+        // e.g. 'url' is set to target URL but 'link' is absent — Elementor renders from 'link'
+        // Only sync if the primary URL is already the target URL — never overwrite a real different URL
         $needs_sync = false;
-        if ( ! $needs_replace && count( $fields ) > 1 ) {
+        if ( ! $needs_replace && count( $fields ) > 1 && $url === $target_url ) {
             foreach ( array_slice( $fields, 1 ) as $secondary ) {
                 $sec_val = $settings[ $secondary ] ?? null;
                 $sec_url = is_array( $sec_val ) ? (string) ( $sec_val['url'] ?? '' ) : ( is_string( $sec_val ) ? $sec_val : '' );
